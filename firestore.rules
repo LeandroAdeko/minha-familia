@@ -1,0 +1,86 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function to check if user is the owner
+    function isOwner() {
+      return request.auth.uid == resource.data.owner_id;
+    }
+
+    // Helper function to check if user is a collaborator on the tree
+    function isCollaborator(treeId) {
+      return isAuthenticated() && 
+        (exists(/databases/$(database)/documents/trees/$(treeId)) &&
+         request.auth.uid in get(/databases/$(database)/documents/trees/$(treeId)).data.collaborators);
+    }
+
+    // Rules for 'users' collection
+    match /users/{userId} {
+      allow read, write: if request.auth.uid == userId;
+    }
+
+    // Rules for 'trees' collection
+    match /trees/{treeId} {
+      allow read: if isAuthenticated() && request.auth.uid in resource.data.collaborators;
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.owner_id;
+      allow update: if isAuthenticated() && (
+        request.auth.uid == resource.data.owner_id ||
+        (request.resource.data.collaborators.hasAll(resource.data.collaborators) &&
+         request.resource.data.collaborators.hasAny([request.auth.uid]))
+      );
+    }
+
+    // Rules for 'people' collection
+    match /people/{personId} {
+      // Allow read if:
+      // 1. User is a collaborator on the tree, OR
+      // 2. The document has a pending invitation for the user's email
+      allow read: if isCollaborator(resource.data.tree_id) ||
+        (isAuthenticated() && 
+         resource.data.invite_email == request.auth.token.email && 
+         resource.data.invite_status == "PENDING");
+      
+      // Allow querying for pending invitations by email
+      allow list: if isAuthenticated() && 
+        request.query.limit <= 10;
+        
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.owner_id;
+      // Allow update if owner OR if claiming a pending invite for self
+      allow update: if isOwner() || 
+        (resource.data.invite_status == "PENDING" && 
+         request.resource.data.invite_status == "CLAIMED" &&
+         request.resource.data.owner_id == request.auth.uid);
+      allow delete: if isOwner();
+    }
+
+    // Rules for 'relationships' collection
+    match /relationships/{relId} {
+      allow read: if isCollaborator(resource.data.tree_id);
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.owner_id;
+      allow update: if isOwner();
+      allow delete: if isOwner();
+    }
+
+    // Rules for 'achievements' collection
+    match /achievements/{achId} {
+      allow read: if isCollaborator(resource.data.tree_id);
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.owner_id;
+      allow update: if isOwner();
+      allow delete: if isOwner();
+    }
+
+    // Rules for 'milestones' collection group
+    match /{path=**}/milestones/{milestoneId} {
+      allow read: if isCollaborator(resource.data.tree_id);
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.owner_id;
+      allow update: if isOwner();
+      allow delete: if isOwner();
+    }
+  }
+}
